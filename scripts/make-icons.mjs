@@ -5,6 +5,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { deflateSync } from "node:zlib";
+import sharp from "sharp";
 
 const SIZE = 1024;
 const ICON_URL = "";
@@ -125,6 +126,50 @@ if (ICON_URL) {
 }
 
 if (bytes) {
+  // A logo with a transparent background (the way Edge or Spotify ship theirs) keeps it: the
+  // artwork sits on a transparent canvas, so the launcher's own background shows through the empty
+  // parts instead of being painted with the app color. A fully opaque image keeps the background
+  // fill, which is what makes a solid icon sit correctly inside a round mask.
+  // Android launchers also mask the icon with a circle or a squircle, so the artwork is placed
+  // inside the safe area of the square canvas either way.
+  let transparent = false;
+  try {
+    const info = await sharp(bytes).metadata();
+    if (info.hasAlpha) {
+      const stats = await sharp(bytes).stats();
+      if (stats.channels[3] && stats.channels[3].min < 250) transparent = true;
+    }
+  } catch (error) {
+    console.warn("Could not inspect the icon's transparency: " + error.message);
+  }
+
+  try {
+    const art = await sharp(bytes)
+      .resize(Math.round(SIZE * 0.66), Math.round(SIZE * 0.66), {
+        fit: "inside",
+        withoutEnlargement: false,
+      })
+      .png()
+      .toBuffer();
+    bytes = await sharp({
+      create: {
+        width: SIZE,
+        height: SIZE,
+        channels: 4,
+        background: transparent
+          ? { r: 0, g: 0, b: 0, alpha: 0 }
+          : { r: background[0], g: background[1], b: background[2], alpha: 1 },
+      },
+    })
+      .composite([{ input: art, gravity: "center" }])
+      .png()
+      .toBuffer();
+    format = "png";
+  } catch (error) {
+    console.warn("Could not fit the icon into the safe area: " + error.message);
+  }
+
+
   const source = "src-tauri/icons/icon-source." + format;
   writeFileSync(source, bytes);
   if (generate(source)) process.exit(0);
